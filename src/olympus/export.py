@@ -55,7 +55,31 @@ def _style_sheet(ws, df: pd.DataFrame, freeze: str | None = "A2") -> None:
         ws.column_dimensions[get_column_letter(i)].width = min(max(8, width + 2), 60)
 
 
-def methods_table(res: TPPResult, run_info: dict) -> pd.DataFrame:
+def _upstream_statistic(provenance: pd.DataFrame | None) -> tuple[str, str]:
+    """Deimos primary statistic across the X runs (DPC or imputation), from the
+    per-temperature Methods values kept in the Inputs sheet."""
+    base = ("Deimos, one run per temperature",
+            "Filtering, imputation and limma/eBayes per temperature — see the Inputs sheet "
+            "(Deimos 'Methods' values per temperature)")
+    col = "deimos:Primary statistic"
+    if provenance is None or col not in provenance.columns:
+        return base
+    vals = provenance[col].fillna("").astype(str)
+    dpc = vals.str.contains("DPC", case=False)
+    if dpc.all():
+        kind = "imputation-free DPC + weighted limma (pr_matrix) at every temperature"
+    elif not dpc.any():
+        kind = "imputation + limma at every temperature"
+    else:
+        kind = ("MIXED: DPC at " + ", ".join(provenance.loc[dpc, "Temperature"].astype(str))
+                + "; imputation elsewhere (pr_matrix missing for some runs)")
+    return (f"Deimos, one run per temperature — primary statistic: {kind}",
+            "The legacy rule reads Deimos' primary statistic (<contrast>_diff, <contrast>_p.val); "
+            "the shift test refits matrices/log2_imputed.tsv (Deimos' imputed analysis). "
+            "Per-temperature values: Inputs sheet.")
+
+
+def methods_table(res: TPPResult, run_info: dict, provenance: pd.DataFrame | None = None) -> pd.DataFrame:
     cp, fp = res.call_params, res.filter_params
     min_t, min_s = fp.resolve(len(res.temperatures))
     rule = ("strict: >= {k} ADJACENT temperatures of the series, all with |log2FC| >= {fc} and "
@@ -68,9 +92,7 @@ def methods_table(res: TPPResult, run_info: dict) -> pd.DataFrame:
         ("Run date", datetime.now().strftime("%Y-%m-%d %H:%M"), ""),
         ("Python", platform.python_version(), f"pandas {pd.__version__}"),
         ("Input mode", run_info.get("input_mode", ""), run_info.get("input", "")),
-        ("Upstream statistics", "Deimos, one run per temperature",
-         "Filtering, imputation and limma/eBayes per temperature — see the Inputs sheet "
-         "(Deimos 'Methods' values per temperature)"),
+        ("Upstream statistics", *_upstream_statistic(provenance)),
         ("Temperatures", f"{len(res.temperatures)}", ", ".join(res.temperatures.label(t) for t in res.temperatures)),
         ("Contrasts", f"{len(res.contrasts)}", ", ".join(res.contrasts)),
         ("Presence filter", f"nb_temp >= {min_t} and max_consecutive >= {min_s}",
@@ -105,7 +127,7 @@ def write_workbook(res: TPPResult, out_path: str | Path, *, run_info: dict | Non
     run_info = run_info or {}
     out_path = Path(out_path)
     used: set[str] = set()
-    methods = methods_table(res, run_info)
+    methods = methods_table(res, run_info, provenance)
     if methods_extra:
         methods = pd.concat([methods, pd.DataFrame(methods_extra, columns=["Item", "Value", "Detail"])],
                             ignore_index=True)
