@@ -14,9 +14,10 @@ into every condition and every temperature. The replicate is then a block:
 the per-temperature model becomes ``~0 + condition + block`` (Deimos' paired
 design), which removes the lysate effect from the residual variance. The block
 costs degrees of freedom (n_blocks − 1 per temperature), so it only pays when the
-lysate effect is real. With ``paired="auto"`` the block is used when (1) every
-block label appears in every condition at every temperature and (2) the data show
-a positive within-lysate correlation (``block_correlation``).
+lysate effect is real. With ``paired="auto"`` the block is used when (1) at every
+temperature at least two lysates have every condition and (2) the data show a
+positive within-lysate correlation (``block_correlation``). Where a run is
+missing, the sample left without its partner is absorbed by its lysate block.
 
 Block correlation
 -----------------
@@ -107,6 +108,23 @@ def complete_blocks(conditions: list[str], blocks: list[str]) -> bool:
     return len(by_block) >= 2 and all(set(groups) <= v for v in by_block.values())
 
 
+def full_blocks(conditions: list[str], blocks: list[str]) -> list[str]:
+    """Blocks (lysates) that contain every condition."""
+    groups = set(conditions)
+    by_block = {}
+    for c, b in zip(conditions, blocks):
+        by_block.setdefault(b, set()).add(c)
+    return [b for b, v in by_block.items() if groups <= v]
+
+
+def pairable(conditions: list[str], blocks: list[str]) -> bool:
+    """A paired fit is possible with at least two complete lysates. A sample whose
+    lysate lacks a condition at this temperature (missing run) is then absorbed by
+    its own block coefficient: it no longer weighs on the contrasts, which come
+    from the complete lysates only."""
+    return len(full_blocks(conditions, blocks)) >= 2
+
+
 def design_matrix(conditions: list[str], blocks: list[str] | None,
                   groups: list[str]) -> np.ndarray:
     cols = [[1.0 if c == g else 0.0 for g in groups] for c in conditions]
@@ -123,13 +141,13 @@ def fit_temperature(limma, temperature: str, mat: pd.DataFrame, conditions: list
     """limma fit of one temperature: ~0 + condition (+ block when paired)."""
     use_block = False
     if paired in (True, "true", "True") or paired == "auto":
-        ok = complete_blocks(conditions, blocks)
         if paired == "auto":
-            use_block = ok
-        elif not ok:
-            raise ValueError(f"[{temperature}] paired fit requested but the blocks are incomplete")
+            use_block = complete_blocks(conditions, blocks)
+        elif not pairable(conditions, blocks):
+            raise ValueError(f"[{temperature}] paired fit requested but fewer than 2 lysates "
+                             f"have every condition")
         else:
-            use_block = True
+            use_block = True             # lone samples of incomplete lysates are absorbed
     groups = list(dict.fromkeys(conditions))
     D = design_matrix(conditions, blocks if use_block else None, groups)
     C = np.zeros((D.shape[1], len(contrasts)))
@@ -157,18 +175,24 @@ class BlockCorrelation:
     delta: pd.Series              # per temperature: same − different
     t: float
     p: float
-    complete: bool                # blocks complete at every temperature
+    complete: bool                # every lysate has every condition at every temperature
     n_blocks: int
+    usable: bool = False          # >= 2 complete lysates at every temperature
+    incomplete: list = None       # temperatures where some lysate lacks a condition
 
     def decide(self, alpha: float = 0.05) -> bool:
-        return bool(self.complete and np.isfinite(self.p) and self.p < alpha and self.rho > 0)
+        return bool(self.usable and np.isfinite(self.p) and self.p < alpha and self.rho > 0)
 
     def describe(self) -> str:
-        if not self.complete:
-            return "blocks incomplete (some lysate missing a condition)"
-        return (f"within-lysate correlation {self.rho:.2f} (different lysates {self.different:+.2f}); "
-                f"δ > 0 at {int((self.delta > 0).sum())}/{len(self.delta)} temperatures, "
-                f"one-sided t = {self.t:.2f}, p = {self.p:.2g}")
+        if not self.usable:
+            return "fewer than 2 complete lysates at some temperature"
+        txt = (f"within-lysate correlation {self.rho:.2f} (different lysates {self.different:+.2f}); "
+               f"δ > 0 at {int((self.delta > 0).sum())}/{len(self.delta)} temperatures, "
+               f"one-sided t = {self.t:.2f}, p = {self.p:.2g}")
+        if self.incomplete:
+            txt += (f"; missing runs at {', '.join(self.incomplete)}: there, the sample whose "
+                    f"partner is missing is absorbed by its lysate block")
+        return txt
 
 
 def block_correlation(matrices: dict, temperatures: list[str],
@@ -176,7 +200,7 @@ def block_correlation(matrices: dict, temperatures: list[str],
     """Within-lysate residual correlation between conditions (see module docstring)."""
     from scipy import stats
 
-    deltas, same_all, diff_all, complete = {}, [], [], True
+    deltas, same_all, diff_all, complete, usable, incomplete = {}, [], [], True, True, []
     n_blocks = 0
     for t in temperatures:
         tm = matrices[t]
@@ -185,7 +209,15 @@ def block_correlation(matrices: dict, temperatures: list[str],
         blocks = tm.block_labels()
         if not complete_blocks(conds, blocks):
             complete = False
-            continue
+            incomplete.append(t)
+            if not pairable(conds, blocks):
+                usable = False
+                continue
+            keep = set(full_blocks(conds, blocks))      # correlation on complete lysates only
+            idx = [i for i, b in enumerate(blocks) if b in keep]
+            mat = mat.iloc[:, idx]
+            conds = [conds[i] for i in idx]
+            blocks = [blocks[i] for i in idx]
         n_blocks = max(n_blocks, len(set(blocks)))
         X = mat.to_numpy(float)
         E = X.copy()
@@ -213,7 +245,8 @@ def block_correlation(matrices: dict, temperatures: list[str],
         tval, pval = np.nan, np.nan
     return BlockCorrelation(float(np.mean(same_all)) if same_all else np.nan,
                             float(np.mean(diff_all)) if diff_all else np.nan,
-                            d, tval, pval, complete and len(d) > 0, n_blocks)
+                            d, tval, pval, complete and len(d) > 0, n_blocks,
+                            usable=usable and len(d) > 0, incomplete=incomplete)
 
 
 def fit_series(limma, matrices: dict, temperatures: list[str], contrasts: list[str],

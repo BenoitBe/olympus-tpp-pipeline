@@ -129,8 +129,9 @@ def run_shift_analysis(cfg: dict, loaded, temps, res: TPPResult, mode: str) -> S
     pv = params.paired
     if pv in (True, "true", "True"):
         paired_flag, reason = True, "forced (paired: true); " + block.describe()
-        if not block.complete:
-            raise ValueError("shift_test.paired: true but the lysate blocks are incomplete")
+        if not block.usable:
+            raise ValueError("shift_test.paired: true but fewer than 2 lysates have every "
+                             "condition at some temperature")
     elif pv in (False, "false", "False"):
         paired_flag, reason = False, "forced (paired: false); " + block.describe()
     else:

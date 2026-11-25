@@ -163,3 +163,27 @@ def test_shared_component_flags_common_pattern(limma_engine):
     f0 = fit_series(limma_engine, m0, TEMPS, ["C1_vs_Ctl"], paired=True)
     s0 = shared_component(delta_matrix(f0, TEMPS, "C1_vs_Ctl", names), "C1_vs_Ctl", SharedParams(n_null=50))
     assert not s0.strong and not s0.flags(0.7).any()
+
+
+def test_missing_run_keeps_the_paired_fit(limma_engine, sim_series):
+    """One run lost at one temperature: the lysate block stays, the orphan sample is
+    absorbed (paired fit on the complete lysates), and the shift test still works."""
+    from dataclasses import replace
+    from olympus.engine import block_correlation, pairable
+    mats, truth = sim_series
+    tm = mats["T8"]
+    drop = tm.samples.index[(tm.samples["condition"] == "Ctl") & (tm.samples["replicate"].astype(str) == "1")][0]
+    lab = tm.samples.loc[drop, "label"]
+    m2 = dict(mats)
+    m2["T8"] = replace(tm, imputed=tm.imputed.drop(columns=lab),
+                       observed=None if tm.observed is None else tm.observed.drop(columns=lab),
+                       samples=tm.samples.drop(index=drop).reset_index(drop=True))
+    assert pairable(m2["T8"].samples["condition"].tolist(), m2["T8"].block_labels())
+    bc = block_correlation(m2, TEMPS)
+    assert bc.usable and not bc.complete and bc.incomplete == ["T8"] and bc.decide()
+    fits = fit_series(limma_engine, m2, TEMPS, ["C1_vs_Ctl"], paired=True)
+    assert fits["T8"].paired and fits["T8"].df_total < fits["T7"].df_total
+    tab, _ = shift_test(fits, TEMPS, ["C1_vs_Ctl"], ShiftParams(), adjacent_correlation(fits, TEMPS))
+    true = set(truth.loc[truth.dTm > 0, "name"])
+    hits = set(tab.loc[tab.hit, "name"])
+    assert len(hits & true) >= 0.5 * len(true) and len(hits - true) <= max(2, 0.15 * len(hits))

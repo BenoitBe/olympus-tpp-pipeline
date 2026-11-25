@@ -142,6 +142,9 @@ It runs when every Deimos output has its `matrices/` folder (`log2_imputed.tsv` 
      conditions (same-lysate pairs vs different-lysate pairs, one-sided test over
      the temperatures, p < 0.05). The decision and the estimated correlation are in
      `Methods` (row `Pairing`). `paired: true | false` forces it.
+   - A missing run does not break the pairing: at that temperature, the sample left
+     without its partner is absorbed by its lysate block, and the contrast comes from
+     the complete lysates (at least 2 are needed).
 2. **Windows of adjacent temperatures** (`windows: [2, 3, 4]` by default). D = mean
    log2FC over the window. Two temperatures catch narrow shifts; 3–4 catch broad ones
    (large ΔTm, shallow melting curves). Every window of every size enters the same

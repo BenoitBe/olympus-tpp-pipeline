@@ -19,7 +19,9 @@
   Simes combination; the fc cutoff applies to `dd_peak`. `window: N` keeps a single size.
 - **Data-driven pairing**: `paired: auto` uses the lysate block only when the
   within-lysate residual correlation is positive (one-sided test over temperatures);
-  decision reported in `Methods` (`Pairing`).
+  decision reported in `Methods` (`Pairing`). A run missing at some temperature keeps
+  the paired fit: the orphan sample is absorbed by its lysate block (≥ 2 complete
+  lysates needed).
 - **Shared component diagnostic**: first SVD component of the protein × temperature
   log2FC matrix, sign-flip null, strength criterion (`shared_min_ratio`); per protein
   `r_shared`, flags `shared_profile` and `hit_specific` (shift test) and
